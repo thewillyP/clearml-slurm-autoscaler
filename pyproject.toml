@@ -1,0 +1,23 @@
+[project]
+name = "clearml-slurm-autoscaler"
+version = "0.1.0"
+description = "Runs the tasks of ClearML queues as Slurm jobs, one job per task"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = ["clearml>=2.4.2", "requests"]
+
+[project.scripts]
+clearml-slurm-autoscaler = "clearml_slurm_autoscaler.main:main"
+
+[dependency-groups]
+dev = ["pytest", "pyright"]
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[tool.uv]
+exclude-newer = "7 days"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

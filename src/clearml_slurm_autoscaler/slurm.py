@@ -1,0 +1,79 @@
+import shlex
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+OVER = {
+    "BOOT_FAIL",
+    "CANCELLED",
+    "COMPLETED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "REVOKED",
+    "TIMEOUT",
+}
+IN_LINE = {"PENDING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "SPECIAL_EXIT"}
+ANSWER_SECONDS = 120
+
+
+class SlurmError(Exception): ...
+
+
+@dataclass(frozen=True)
+class Job:
+    number: str
+    state: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Slurm:
+    through: Sequence[str]
+
+
+def ask(slurm: Slurm, command: Sequence[str], typed: str) -> str:
+    try:
+        answer = subprocess.run(
+            [*slurm.through, shlex.join(command)],
+            input=typed,
+            capture_output=True,
+            text=True,
+            timeout=ANSWER_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as silence:
+        raise SlurmError(f"{command[0]} did not answer within {ANSWER_SECONDS} seconds") from silence
+    if answer.returncode != 0:
+        raise SlurmError(answer.stderr.strip() or f"{command[0]} ended with exit code {answer.returncode}")
+    return answer.stdout
+
+
+def jobs_of(slurm: Slurm) -> list[Job]:
+    lines = ask(
+        slurm=slurm,
+        command=["squeue", "--me", "--array", "--states=all", "--sort=i", "--noheader", "--format=%i|%T|%j"],
+        typed="",
+    ).splitlines()
+    return [Job(*line.split("|", maxsplit=2)) for line in lines]
+
+
+def submit(slurm: Slurm, script: str, options: Sequence[str], name: str) -> str:
+    answer = ask(
+        slurm=slurm,
+        command=["sbatch", "--parsable", *options, f"--job-name={name}"],
+        typed=script,
+    )
+    number, *_ = answer.strip().split(";")
+    return number
+
+
+def cancel(slurm: Slurm, jobs: Sequence[Job]) -> None:
+    if jobs:
+        ask(
+            slurm=slurm,
+            command=["scancel", "--quiet", *(job.number for job in jobs)],
+            typed="",
+        )
