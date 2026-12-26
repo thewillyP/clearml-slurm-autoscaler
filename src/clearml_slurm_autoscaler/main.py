@@ -7,6 +7,7 @@ from pathlib import Path
 
 import requests
 from clearml.backend_api.session.client import APIClient, APIError
+from clearml.backend_api.session.session import LoginError
 
 from .autoscaler import Autoscaler, place_for, step
 from .slurm import Slurm, SlurmError
@@ -48,6 +49,6 @@ def main() -> None:
     while not stop.is_set():
         try:
             step(autoscaler)
-        except (SlurmError, APIError, requests.RequestException) as problem:
+        except (SlurmError, APIError, LoginError, requests.RequestException) as problem:
             print(f"Trying again in {given['every']:g} seconds: {problem}", flush=True)
         stop.wait(given["every"])
