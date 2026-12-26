@@ -25,7 +25,7 @@ def main() -> None:
     parser.add_argument(
         "--through", required=True, help="what runs a Slurm command: 'bash -c' here, 'ssh <host>' elsewhere"
     )
-    parser.add_argument("--pass", required=True, nargs="+", metavar="NAME", help="environment variables every job gets")
+    parser.add_argument("--pass", required=True, nargs="*", metavar="NAME", help="environment variables every job gets")
     given = vars(parser.parse_args())
 
     stop = threading.Event()

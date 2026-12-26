@@ -20,13 +20,14 @@ clearml-slurm-autoscaler \
 | `--max-jobs` | submit nothing while you have this many Slurm jobs, counting all your jobs |
 | `--every` | seconds between two looks at the queues |
 | `--through` | what runs a Slurm command: `'bash -c'` on a machine with Slurm, `'ssh <host>'` from anywhere else |
-| `--pass` | environment variables that every job gets |
+| `--pass` | environment variables that every job gets, or nothing |
 
 It finds the ClearML server through the usual `CLEARML_API_HOST`, `CLEARML_API_ACCESS_KEY` and `CLEARML_API_SECRET_KEY`.
 The image `ghcr.io/thewillyp/clearml-slurm-autoscaler:latest` has it installed, for Intel and ARM.
 
 Use one autoscaler per queue. The passed variables become part of the job script, which Slurm shows only to you and its
-administrators.
+administrators, and may keep. To keep keys out of it, pass nothing and let the script of the queue read them from a file
+that only you can open.
 
 ## The script of a queue
 
