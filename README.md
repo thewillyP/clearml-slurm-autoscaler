@@ -22,6 +22,9 @@ clearml-slurm-autoscaler \
 | `--through` | what runs a Slurm command: `'bash -c'` on a machine with Slurm, `'ssh <host>'` from anywhere else |
 | `--pass` | environment variables that every job gets, or nothing |
 
+It hands over up to 8 jobs at the same time. With `ssh`, let them share one login, because the other side can refuse many
+new ones at once: `'ssh -o ControlMaster=auto -o ControlPath=/tmp/slurm -o ControlPersist=yes <host>'`.
+
 It finds the ClearML server through the usual `CLEARML_API_HOST`, `CLEARML_API_ACCESS_KEY` and `CLEARML_API_SECRET_KEY`.
 The image `ghcr.io/thewillyp/clearml-slurm-autoscaler:latest` has it installed, for Intel and ARM.
 

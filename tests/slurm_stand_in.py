@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 import json
 import shlex
 import sys
@@ -6,6 +7,8 @@ from pathlib import Path
 
 folder = Path(sys.argv[1])
 name, *given = shlex.split(sys.argv[2])
+lock = (folder / "lock").open("w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads((folder / "state.json").read_text())
 
 

@@ -2,9 +2,10 @@ import json
 import subprocess
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -36,6 +37,7 @@ class Server:
         self.queues = self
         self.tasks = SimpleNamespace(get_all=self.get_tasks, failed=self.failed, enqueue=self.enqueue)
         self.session = self
+        self.lock = Lock()
 
     def get_all(self, name: str, only_fields: list[str]) -> list[SimpleNamespace]:
         wanted = name.strip("^$").replace("\\", "")
@@ -49,18 +51,21 @@ class Server:
         return SimpleNamespace(entries=[SimpleNamespace(task=task) for task in self.entries[queue]])
 
     def add_task(self, queue: str, task: str) -> None:
-        if task in self.entries[queue]:
-            raise refused()
-        self.entries[queue].append(task)
+        with self.lock:
+            if task in self.entries[queue]:
+                raise refused()
+            self.entries[queue].append(task)
 
     def remove_task(self, queue: str, task: str) -> SimpleNamespace:
-        if task not in self.entries[queue]:
-            raise refused()
-        self.entries[queue].remove(task)
+        with self.lock:
+            if task not in self.entries[queue]:
+                raise refused()
+            self.entries[queue].remove(task)
         return SimpleNamespace(removed=1)
 
     def move_task_to_front(self, queue: str, task: str) -> None:
-        self.entries[queue].sort(key=lambda entry: entry != task)
+        with self.lock:
+            self.entries[queue].sort(key=lambda entry: entry != task)
 
     def get_tasks(self, **query: Any) -> list[SimpleNamespace]:
         if "id" in query:
@@ -165,12 +170,24 @@ def test_the_script_gets_the_task_and_the_passed_variables(world: World) -> None
     assert done.stdout == "a|some/image:1|it's a $secret|SECRET CLEARML_WORKER_ID|gpu:7\n"
 
 
-def test_the_job_limit_keeps_the_order(world: World) -> None:
+def test_the_job_limit_takes_the_first_in_line(world: World) -> None:
     for task in ("a", "b", "c"):
         world.server.make(task=task, options="")
     world.look()
-    assert world.jobs() == [("gpu.a", "PENDING"), ("gpu.b", "PENDING")]
+    assert sorted(world.jobs()) == [("gpu.a", "PENDING"), ("gpu.b", "PENDING")]
     assert world.server.entries["gpu"] == ["c"]
+
+
+def test_many_tasks_each_get_one_job(world: World) -> None:
+    names = [f"task{number:02}" for number in range(20)]
+    for task in names:
+        world.server.make(task=task, options="")
+    roomy = replace(world.autoscaler, max_jobs=100)
+    step(roomy)
+    step(roomy)
+    assert sorted(world.jobs()) == [(f"gpu.{task}", "PENDING") for task in names]
+    assert world.server.entries["gpu"] == []
+    assert sorted(world.server.entries["gpu-in-slurm"]) == names
 
 
 @pytest.mark.parametrize(
@@ -202,7 +219,8 @@ def test_the_task_goes_back_when_slurm_takes_nothing(world: World, trouble: dict
         world.server.make(task=task, options="")
     with pytest.raises(SlurmError):
         world.look()
-    assert world.server.entries == {"gpu": ["a", "b"], "gpu-in-slurm": []}
+    assert sorted(world.server.entries["gpu"]) == ["a", "b"]
+    assert world.server.entries["gpu-in-slurm"] == []
     assert world.server.known["a"].status == "queued"
 
 

@@ -1,6 +1,7 @@
 import itertools
 import shlex
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from .tasks import Task, fail, queue_named, running_tasks, say, take_out, tasks_
 AGENT_GOT_SIGNAL = "user abort"
 TIME_TO_REPORT = timedelta(minutes=1)
 TIME_TO_END = timedelta(minutes=5)
+JOBS_AT_ONCE = 8
 
 
 @dataclass(frozen=True)
@@ -203,11 +205,16 @@ def fill(autoscaler: Autoscaler, place: Place, alive: Mapping[str, Job], room: i
             take_out(clearml=clearml, task=id, queue=place.waiting)
     ready = [tasks[id] for id in waiting if id in tasks and tasks[id].status == "queued" and id not in alive]
     chosen = list(itertools.islice(ready, max(room, 0)))
-    for task in chosen:
-        if autoscaler.stopping():
-            break
+
+    def send(task: Task) -> None:
         if claim(clearml=clearml, place=place, task=task):
             hand_over(autoscaler=autoscaler, place=place, task=task)
+
+    with ThreadPoolExecutor(max_workers=JOBS_AT_ONCE) as pool:
+        for together in itertools.batched(chosen, JOBS_AT_ONCE, strict=False):
+            if autoscaler.stopping():
+                break
+            list(pool.map(send, together))
     return len(chosen)
 
 
