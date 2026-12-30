@@ -17,9 +17,14 @@ OVER = {
 }
 IN_LINE = {"PENDING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "SPECIAL_EXIT"}
 ANSWER_SECONDS = 120
+SSH_FAILED = 255
+PASSES = ("MaxSubmit", "Socket timed out", "Unable to contact slurm controller")
 
 
 class SlurmError(Exception): ...
+
+
+class TryAgain(SlurmError): ...
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,9 @@ def ask(slurm: Slurm, command: Sequence[str], typed: str) -> str:
             check=False,
         )
     except subprocess.TimeoutExpired as silence:
-        raise SlurmError(f"{command[0]} did not answer within {ANSWER_SECONDS} seconds") from silence
+        raise TryAgain(f"{command[0]} did not answer within {ANSWER_SECONDS} seconds") from silence
+    if answer.returncode == SSH_FAILED or any(words in answer.stderr for words in PASSES):
+        raise TryAgain(answer.stderr.strip() or f"{command[0]} could not be reached")
     if answer.returncode != 0:
         raise SlurmError(answer.stderr.strip() or f"{command[0]} ended with exit code {answer.returncode}")
     return answer.stdout

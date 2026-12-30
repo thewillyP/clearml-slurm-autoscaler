@@ -14,7 +14,7 @@ state = json.loads((folder / "state.json").read_text())
 
 def refuse(message: str) -> None:
     print(message, file=sys.stderr)
-    sys.exit(1)
+    sys.exit(state["exit_code"])
 
 
 if state["away"]:

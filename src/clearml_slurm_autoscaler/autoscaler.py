@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from clearml.backend_api.session.client import APIClient
 
-from .slurm import IN_LINE, OVER, Job, Slurm, SlurmError, cancel, jobs_of, submit
+from .slurm import IN_LINE, OVER, Job, Slurm, SlurmError, TryAgain, cancel, jobs_of, submit
 from .tasks import Task, fail, queue_named, running_tasks, say, take_out, tasks_in, tasks_with
 
 AGENT_GOT_SIGNAL = "user abort"
@@ -181,17 +181,18 @@ def hand_over(autoscaler: Autoscaler, place: Place, task: Task) -> None:
         )
     except ValueError as unreadable:
         give_up(clearml=clearml, place=place, task=task, reason=f"Cannot read slurm/options: {unreadable}")
-    except SlurmError as refusal:
+    except SlurmError as trouble:
         try:
             arrived = arrived_anyway(slurm=autoscaler.slurm, place=place, task=task)
         except SlurmError:
             give_back(clearml=clearml, place=place, task=task)
             raise
-        if not arrived and "MaxSubmit" in str(refusal):
-            give_back(clearml=clearml, place=place, task=task)
-            raise
-        if not arrived:
-            give_up(clearml=clearml, place=place, task=task, reason=f"Slurm refused the job: {refusal}")
+        match arrived, trouble:
+            case False, TryAgain():
+                give_back(clearml=clearml, place=place, task=task)
+                raise
+            case False, _:
+                give_up(clearml=clearml, place=place, task=task, reason=f"Slurm refused the job: {trouble}")
     else:
         say(clearml=clearml, task=task.id, text=f"Handed to Slurm as job {number}")
 

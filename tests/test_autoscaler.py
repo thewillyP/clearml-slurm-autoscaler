@@ -125,7 +125,14 @@ class World:
 
 @pytest.fixture
 def world(tmp_path: Path) -> World:
-    calm = {"jobs": [], "away": False, "goes_away": False, "refusal": None, "submits_anyway": False}
+    calm = {
+        "jobs": [],
+        "away": False,
+        "goes_away": False,
+        "refusal": None,
+        "exit_code": 1,
+        "submits_anyway": False,
+    }
     (tmp_path / "state.json").write_text(json.dumps(calm))
     server = Server()
     clearml = cast(APIClient, server)
@@ -211,6 +218,8 @@ def test_bad_options_fail_the_task(world: World, options: str, refusal: str | No
     [
         {"refusal": "Unable to contact slurm controller", "goes_away": True},
         {"refusal": "QOSMaxSubmitJobPerUserLimit"},
+        {"refusal": "Socket timed out on send/recv operation"},
+        {"refusal": "Connection to some-host closed by remote host.", "exit_code": 255},
     ],
 )
 def test_the_task_goes_back_when_slurm_takes_nothing(world: World, trouble: dict[str, Any]) -> None:
