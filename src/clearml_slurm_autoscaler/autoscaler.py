@@ -90,13 +90,13 @@ def age(task: Task) -> timedelta:
     return datetime.now(UTC) - task.since
 
 
-def is_wanted(place: Place, job: Job, task: Task | None, handed_over: bool) -> bool:
+def is_wanted(place: Place, job: Job, task: Task | None) -> bool:
     if task is None:
         return False
     in_line = job.state in IN_LINE
     match task.status:
         case "queued":
-            return handed_over if in_line else task.queue == place.in_slurm
+            return task.queue == place.in_slurm
         case "in_progress":
             runs_elsewhere = age(task) > TIME_TO_REPORT and task.worker != worker_of(place=place, number=job.number)
             return not (in_line and runs_elsewhere)
@@ -121,7 +121,6 @@ def was_interrupted(place: Place, job: Job, task: Task) -> bool:
 def look_after_jobs(autoscaler: Autoscaler, place: Place, alive: Mapping[str, Job]) -> None:
     clearml = autoscaler.clearml
     tasks = tasks_with(clearml=clearml, ids=alive.keys())
-    handed_over = set(tasks_in(clearml=clearml, queue=place.in_slurm))
     unwanted: list[Job] = []
     for id, job in alive.items():
         task = tasks.get(id)
@@ -130,7 +129,7 @@ def look_after_jobs(autoscaler: Autoscaler, place: Place, alive: Mapping[str, Jo
                 say(clearml=clearml, task=id, text=f"Slurm put job {job.number} back in line")
                 clearml.tasks.enqueue(task=id, queue=place.waiting)
                 claim(clearml=clearml, place=place, task=task)
-        elif not is_wanted(place=place, job=job, task=task, handed_over=id in handed_over):
+        elif not is_wanted(place=place, job=job, task=task):
             print(f"{id}: cancelling Slurm job {job.number}", flush=True)
             unwanted.append(job)
     cancel(slurm=autoscaler.slurm, jobs=unwanted)

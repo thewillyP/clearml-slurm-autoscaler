@@ -362,13 +362,14 @@ def test_an_aborted_or_deleted_task_frees_its_place_in_line(world: World, aborte
     assert world.server.entries == {"gpu": [], "gpu-in-slurm": []}
 
 
-def test_a_task_that_starts_keeps_its_job(world: World) -> None:
+@pytest.mark.parametrize("last_seen", ["PENDING", "RUNNING"])
+def test_a_task_that_starts_keeps_its_job(world: World, last_seen: str) -> None:
     world.server.make(task="a", options="")
     world.look()
-    world.set_job(state="RUNNING")
+    world.set_job(state=last_seen)
     world.server.remove_task(queue="gpu-in-slurm", task="a")
     world.look()
-    assert world.jobs() == [("a", "RUNNING")]
+    assert world.jobs() == [("a", last_seen)]
 
 
 @pytest.mark.parametrize("state", ["PENDING", "RUNNING"])
