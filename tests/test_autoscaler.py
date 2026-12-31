@@ -56,6 +56,7 @@ class Server:
             if task in self.entries[queue]:
                 raise refused()
             self.entries[queue].append(task)
+            self.change(task=task, execution=SimpleNamespace(queue=queue))
 
     def remove_task(self, queue: str, task: str) -> SimpleNamespace:
         with self.lock:
@@ -77,7 +78,7 @@ class Server:
         self.change(task=task, status="failed", status_reason=status_reason)
 
     def enqueue(self, task: str, queue: str) -> None:
-        self.change(task=task, status="queued", status_reason="")
+        self.change(task=task, status="queued", status_reason="", execution=SimpleNamespace(queue=queue))
         for entries in self.entries.values():
             if task in entries:
                 entries.remove(task)
@@ -96,6 +97,7 @@ class Server:
             status_reason="",
             status_changed=datetime.now(UTC),
             last_worker=None,
+            execution=None,
             container={"image": "some/image:1"},
             hyperparams={"slurm": {"options": SimpleNamespace(value=options)}},
         )
@@ -360,9 +362,20 @@ def test_an_aborted_or_deleted_task_frees_its_place_in_line(world: World, aborte
     assert world.server.entries == {"gpu": [], "gpu-in-slurm": []}
 
 
-def test_a_task_queued_again_gets_a_new_job(world: World) -> None:
+def test_a_task_that_starts_keeps_its_job(world: World) -> None:
+    world.server.make(task="a", options="")
+    world.look()
+    world.set_job(state="RUNNING")
+    world.server.remove_task(queue="gpu-in-slurm", task="a")
+    world.look()
+    assert world.jobs() == [("a", "RUNNING")]
+
+
+@pytest.mark.parametrize("state", ["PENDING", "RUNNING"])
+def test_a_task_queued_again_gets_a_new_job(world: World, state: str) -> None:
     world.server.make(task="a", options="--mem=1G")
     world.look()
+    world.set_job(state=state)
     world.server.make(task="a", options="--mem=2G")
     world.look()
     world.look()

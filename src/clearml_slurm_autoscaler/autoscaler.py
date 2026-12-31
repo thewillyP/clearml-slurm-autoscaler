@@ -96,7 +96,7 @@ def is_wanted(place: Place, job: Job, task: Task | None, handed_over: bool) -> b
     in_line = job.state in IN_LINE
     match task.status:
         case "queued":
-            return handed_over
+            return handed_over if in_line else task.queue == place.in_slurm
         case "in_progress":
             runs_elsewhere = age(task) > TIME_TO_REPORT and task.worker != worker_of(place=place, number=job.number)
             return not (in_line and runs_elsewhere)

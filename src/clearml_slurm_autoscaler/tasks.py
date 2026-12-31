@@ -18,6 +18,7 @@ FIELDS = [
     "status_changed",
     "last_worker",
     "container",
+    "execution.queue",
     "hyperparams.slurm.options",
 ]
 
@@ -29,6 +30,7 @@ class Task:
     reason: str
     since: datetime
     worker: str
+    queue: str
     image: str
     image_options: str
     setup: str
@@ -53,6 +55,7 @@ def read_task(found: Any) -> Task:
         reason=found.status_reason or "",
         since=found.status_changed,
         worker=found.last_worker or "",
+        queue=(found.execution and found.execution.queue) or "",
         image=container.get("image") or "",
         image_options=container.get("arguments") or "",
         setup=container.get("setup_shell_script") or "",
