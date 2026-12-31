@@ -1,19 +1,21 @@
 import itertools
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
 
 from clearml.backend_api.session.client import APIClient
 
-from .slurm import IN_LINE, OVER, Job, Slurm, SlurmError, TryAgain, cancel, jobs_of, submit
+from .slurm import IN_LINE, OVER, Job, Slurm, SlurmError, TryAgain, cancel, jobs_of, longest_array, submit
 from .tasks import Task, fail, queue_named, running_tasks, say, take_out, tasks_in, tasks_with
 
 AGENT_GOT_SIGNAL = "user abort"
 TIME_TO_REPORT = timedelta(minutes=1)
 TIME_TO_END = timedelta(minutes=5)
-JOBS_AT_ONCE = 8
+CALLS_AT_ONCE = 8
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,7 @@ class Place:
 class Autoscaler:
     clearml: APIClient
     slurm: Slurm
+    arrays: Path
     places: Sequence[Place]
     max_jobs: int
     passed: Mapping[str, str]
@@ -43,33 +46,44 @@ def place_for(clearml: APIClient, queue: str, script: str) -> Place:
     )
 
 
-def job_name(place: Place, task: str) -> str:
-    return f"{place.queue}.{task}"
-
-
-def jobs_by_task(place: Place, jobs: Sequence[Job]) -> dict[str, Job]:
-    named = ((job.name.rpartition("."), job) for job in jobs)
-    return {task: job for (queue, _, task), job in named if queue == place.queue}
+def jobs_by_task(arrays: Path, place: Place, jobs: Sequence[Job]) -> dict[str, Job]:
+    ours = [job for job in jobs if job.name.rpartition(".")[0] == place.queue and (arrays / job.name).exists()]
+    tasks = {name: (arrays / name).read_text().splitlines() for name in {job.name for job in ours}}
+    return {
+        task: job
+        for job in ours
+        for index, task in enumerate(tasks[job.name])
+        if "_" not in job.number or job.number.endswith(f"_{index}")
+    }
 
 
 def worker_of(place: Place, number: str) -> str:
     return f"{place.queue}:{number}"
 
 
-def script_for(place: Place, task: Task, passed: Mapping[str, str]) -> str:
-    variables = {
-        **passed,
-        "PASSED": " ".join([*passed, "CLEARML_WORKER_ID"]),
-        "TASK_ID": task.id,
-        "TASK_IMAGE": task.image,
-        "TASK_IMAGE_OPTIONS": task.image_options,
-        "TASK_SETUP": task.setup,
-    }
-    exports = [f"export {name}={shlex.quote(value)}\n" for name, value in variables.items()]
-    worker = f'export CLEARML_WORKER_ID="{worker_of(place=place, number="$SLURM_JOB_ID")}"\n'
+def exports(variables: Mapping[str, str]) -> str:
+    return "".join(f"export {name}={shlex.quote(value)}\n" for name, value in variables.items())
+
+
+def script_for(place: Place, tasks: Sequence[Task], passed: Mapping[str, str]) -> str:
+    shared = exports({**passed, "PASSED": " ".join([*passed, "CLEARML_WORKER_ID"])})
+    number = "${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
+    worker = f'export CLEARML_WORKER_ID="{worker_of(place=place, number=number)}"\n'
+    own = [
+        exports(
+            {
+                "TASK_ID": task.id,
+                "TASK_IMAGE": task.image,
+                "TASK_IMAGE_OPTIONS": task.image_options,
+                "TASK_SETUP": task.setup,
+            }
+        )
+        for task in tasks
+    ]
+    cases = [f"{index})\n{variables};;\n" for index, variables in enumerate(own)]
     lines = place.script.splitlines(keepends=True)
     top = list(itertools.takewhile(lambda line: line.startswith("#") or not line.strip(), lines))
-    return "".join([*top, *exports, worker, *lines[len(top) :]])
+    return "".join([*top, shared, worker, "case $SLURM_ARRAY_TASK_ID in\n", *cases, "esac\n", *lines[len(top) :]])
 
 
 def age(task: Task) -> timedelta:
@@ -155,46 +169,56 @@ def fail_tasks_without_job(
         take_out(clearml=clearml, task=id, queue=place.in_slurm)
 
 
-def give_back(clearml: APIClient, place: Place, task: Task) -> None:
-    clearml.queues.add_task(queue=place.waiting, task=task.id)
-    clearml.queues.move_task_to_front(queue=place.waiting, task=task.id)
-    take_out(clearml=clearml, task=task.id, queue=place.in_slurm)
+def give_back(clearml: APIClient, place: Place, tasks: Sequence[Task], pool: ThreadPoolExecutor) -> None:
+    def put_back(task: Task) -> None:
+        clearml.queues.add_task(queue=place.waiting, task=task.id)
+        take_out(clearml=clearml, task=task.id, queue=place.in_slurm)
+
+    list(pool.map(put_back, tasks))
+    for task in reversed(tasks):
+        clearml.queues.move_task_to_front(queue=place.waiting, task=task.id)
 
 
-def give_up(clearml: APIClient, place: Place, task: Task, reason: str) -> None:
-    fail(clearml=clearml, task=task.id, reason=reason)
-    take_out(clearml=clearml, task=task.id, queue=place.in_slurm)
+def give_up(clearml: APIClient, place: Place, tasks: Sequence[Task], reason: str, pool: ThreadPoolExecutor) -> None:
+    def end(task: Task) -> None:
+        fail(clearml=clearml, task=task.id, reason=reason)
+        take_out(clearml=clearml, task=task.id, queue=place.in_slurm)
+
+    list(pool.map(end, tasks))
 
 
-def arrived_anyway(slurm: Slurm, place: Place, task: Task) -> bool:
-    return any(job.name == job_name(place=place, task=task.id) and job.state not in OVER for job in jobs_of(slurm))
-
-
-def hand_over(autoscaler: Autoscaler, place: Place, task: Task) -> None:
+def hand_over(autoscaler: Autoscaler, place: Place, tasks: Sequence[Task], pool: ThreadPoolExecutor) -> None:
     clearml = autoscaler.clearml
+    first, *_ = tasks
+    name = f"{place.queue}.{uuid4().hex}"
+    (autoscaler.arrays / name).write_text("\n".join(task.id for task in tasks))
     try:
         number = submit(
             slurm=autoscaler.slurm,
-            script=script_for(place=place, task=task, passed=autoscaler.passed),
-            options=shlex.split(task.slurm_options),
-            name=job_name(place=place, task=task.id),
+            script=script_for(place=place, tasks=tasks, passed=autoscaler.passed),
+            options=shlex.split(first.slurm_options),
+            name=name,
+            size=len(tasks),
         )
     except ValueError as unreadable:
-        give_up(clearml=clearml, place=place, task=task, reason=f"Cannot read slurm/options: {unreadable}")
+        reason = f"Cannot read slurm/options: {unreadable}"
+        give_up(clearml=clearml, place=place, tasks=tasks, reason=reason, pool=pool)
     except SlurmError as trouble:
         try:
-            arrived = arrived_anyway(slurm=autoscaler.slurm, place=place, task=task)
+            arrived = any(job.name == name and job.state not in OVER for job in jobs_of(autoscaler.slurm))
         except SlurmError:
-            give_back(clearml=clearml, place=place, task=task)
+            give_back(clearml=clearml, place=place, tasks=tasks, pool=pool)
             raise
         match arrived, trouble:
             case False, TryAgain():
-                give_back(clearml=clearml, place=place, task=task)
+                give_back(clearml=clearml, place=place, tasks=tasks, pool=pool)
                 raise
             case False, _:
-                give_up(clearml=clearml, place=place, task=task, reason=f"Slurm refused the job: {trouble}")
+                reason = f"Slurm refused the job: {trouble}"
+                give_up(clearml=clearml, place=place, tasks=tasks, reason=reason, pool=pool)
     else:
-        say(clearml=clearml, task=task.id, text=f"Handed to Slurm as job {number}")
+        told = [f"Handed to Slurm as job {number}_{index}" for index, _ in enumerate(tasks)]
+        list(pool.map(lambda task, text: say(clearml=clearml, task=task.id, text=text), tasks, told))
 
 
 def fill(autoscaler: Autoscaler, place: Place, alive: Mapping[str, Job], room: int) -> int:
@@ -206,16 +230,27 @@ def fill(autoscaler: Autoscaler, place: Place, alive: Mapping[str, Job], room: i
             take_out(clearml=clearml, task=id, queue=place.waiting)
     ready = [tasks[id] for id in waiting if id in tasks and tasks[id].status == "queued" and id not in alive]
     chosen = list(itertools.islice(ready, max(room, 0)))
-
-    def send(task: Task) -> None:
-        if claim(clearml=clearml, place=place, task=task):
-            hand_over(autoscaler=autoscaler, place=place, task=task)
-
-    with ThreadPoolExecutor(max_workers=JOBS_AT_ONCE) as pool:
-        for together in itertools.batched(chosen, JOBS_AT_ONCE, strict=False):
+    if not chosen:
+        return 0
+    longest = longest_array(autoscaler.slurm)
+    arrays = [
+        array
+        for _, alike in itertools.groupby(chosen, key=lambda task: task.slurm_options)
+        for array in itertools.batched(alike, longest, strict=False)
+    ]
+    with ThreadPoolExecutor(max_workers=CALLS_AT_ONCE) as pool:
+        for array in arrays:
             if autoscaler.stopping():
                 break
-            list(pool.map(send, together))
+            claims = [pool.submit(claim, clearml=clearml, place=place, task=task) for task in array]
+            wait(claims)
+            claimed = [
+                task for task, ours in zip(array, claims, strict=True) if ours.exception() is None and ours.result()
+            ]
+            if claimed:
+                hand_over(autoscaler=autoscaler, place=place, tasks=claimed, pool=pool)
+            for ours in claims:
+                ours.result()
     return len(chosen)
 
 
@@ -226,8 +261,8 @@ def step(autoscaler: Autoscaler) -> None:
     running = running_tasks(autoscaler.clearml)
     room = autoscaler.max_jobs - len(alive)
     for place in autoscaler.places:
-        alive_here = jobs_by_task(place=place, jobs=alive)
-        ended_here = jobs_by_task(place=place, jobs=ended)
+        alive_here = jobs_by_task(arrays=autoscaler.arrays, place=place, jobs=alive)
+        ended_here = jobs_by_task(arrays=autoscaler.arrays, place=place, jobs=ended)
         look_after_jobs(autoscaler=autoscaler, place=place, alive=alive_here)
         fail_tasks_without_job(
             autoscaler=autoscaler,

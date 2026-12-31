@@ -51,7 +51,8 @@ def ask(slurm: Slurm, command: Sequence[str], typed: str) -> str:
         )
     except subprocess.TimeoutExpired as silence:
         raise TryAgain(f"{command[0]} did not answer within {ANSWER_SECONDS} seconds") from silence
-    if answer.returncode == SSH_FAILED or any(words in answer.stderr for words in PASSES):
+    lost = answer.returncode == SSH_FAILED and f"{command[0]}: " not in answer.stderr
+    if lost or any(words in answer.stderr for words in PASSES):
         raise TryAgain(answer.stderr.strip() or f"{command[0]} could not be reached")
     if answer.returncode != 0:
         raise SlurmError(answer.stderr.strip() or f"{command[0]} ended with exit code {answer.returncode}")
@@ -67,10 +68,17 @@ def jobs_of(slurm: Slurm) -> list[Job]:
     return [Job(*line.split("|", maxsplit=2)) for line in lines]
 
 
-def submit(slurm: Slurm, script: str, options: Sequence[str], name: str) -> str:
+def longest_array(slurm: Slurm) -> int:
+    lines = ask(slurm=slurm, command=["scontrol", "show", "config"], typed="").splitlines()
+    settings = {name.strip(): value.strip() for name, _, value in (line.partition("=") for line in lines)}
+    return int(settings["MaxArraySize"])
+
+
+def submit(slurm: Slurm, script: str, options: Sequence[str], name: str, size: int) -> str:
+    array = ",".join(str(index) for index in range(size))
     answer = ask(
         slurm=slurm,
-        command=["sbatch", "--parsable", *options, f"--job-name={name}"],
+        command=["sbatch", "--parsable", *options, f"--array={array}", f"--job-name={name}"],
         typed=script,
     )
     number, *_ = answer.strip().split(";")

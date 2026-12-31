@@ -18,6 +18,7 @@ def main() -> None:
     parser.add_argument(
         "--scripts", required=True, type=Path, help="folder with one sbatch script per queue, <queue>.sh"
     )
+    parser.add_argument("--arrays", required=True, type=Path, help="folder that remembers which job runs which task")
     parser.add_argument(
         "--max-jobs", required=True, type=int, help="submit nothing while you have this many Slurm jobs"
     )
@@ -31,10 +32,12 @@ def main() -> None:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    given["arrays"].mkdir(parents=True, exist_ok=True)
     clearml = APIClient()
     autoscaler = Autoscaler(
         clearml=clearml,
         slurm=Slurm(through=shlex.split(given["through"])),
+        arrays=given["arrays"],
         places=[
             place_for(clearml=clearml, queue=script.stem, script=script.read_text())
             for script in sorted(given["scripts"].glob("*.sh"))
